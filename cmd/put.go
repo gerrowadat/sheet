@@ -2,14 +2,13 @@ package cmd
 
 import (
 	"bufio"
+	"io"
 	"log"
-	"os"
 
 	"github.com/gerrowadat/sheet/lib"
 	"github.com/spf13/cobra"
 )
 
-// putCmd represents the put command
 var (
 	forcePut bool
 	putCmd   = &cobra.Command{
@@ -36,19 +35,36 @@ When writing to a range, the range size must match the size of the data being wr
  Note: 'sheet put' reads the entire input into memory before writing to the sheet, since we're writing to a fixed-size range.
   - If you are writing large amounts of data, consider using 'sheet append' instead.
 `,
-		Run: func(cmd *cobra.Command, args []string) {
-			doPut(cmd, args)
-		},
+		Run: doPut,
+	}
+	teeCmd = &cobra.Command{
+		Use:   "tee [data spec]",
+		Args:  cobra.RangeArgs(1, 2),
+		Short: "Write to a worksheet or range and copy stdin to stdout",
+		Long: `Write data like 'sheet put' and pass the original input through to stdout.
+The destination is cleared before writing. An empty input leaves it unchanged.
+Worksheet protection and --force-put work as for 'sheet put'.`,
+		Example: "  sheet tee @myworkbook myworksheet < data.csv | wc -l",
+		Run:     doPut,
 	}
 )
 
 func init() {
-	rootCmd.AddCommand(putCmd)
-
-	putCmd.PersistentFlags().BoolVar(&forcePut, "force-put", false, "Override protect-worksheets and put data")
+	for _, cmd := range []*cobra.Command{putCmd, teeCmd} {
+		rootCmd.AddCommand(cmd)
+		cmd.PersistentFlags().BoolVar(&forcePut, "force-put", false, "Override protect-worksheets and put data")
+	}
 }
 
-func doPut(_ *cobra.Command, args []string) {
+func scanPutInput(cmd *cobra.Command, format sheet.DataFormat) ([][]string, error) {
+	input := cmd.InOrStdin()
+	if cmd.Name() == "tee" {
+		input = io.TeeReader(input, cmd.OutOrStdout())
+	}
+	return sheet.ScanValues(bufio.NewReader(input), format)
+}
+
+func doPut(cmd *cobra.Command, args []string) {
 	srv, err := sheet.GetService()
 
 	if err != nil {
@@ -64,23 +80,17 @@ func doPut(_ *cobra.Command, args []string) {
 	if spec.IsWorkbook() {
 		log.Fatalf("Workbooks cannot be....putten to.")
 	}
-
-	if spec.IsWorksheet() {
-		err = sheet.ClearWorksheet(srv, spec, protectWorksheets, forcePut)
-
-		if err != nil {
-			log.Fatalf("Unable to clear worksheet: %v", err)
-		}
+	if !spec.IsWorksheet() && !spec.Range.IsFixedSize() {
+		log.Fatalf("Ranges must be of fixed size to be...putten to.")
 	}
 
-	// Read data from stdin
-	r := bufio.NewReader(os.Stdin)
-
-	// Read from stdin in format specified by --input-format (or input-format config)
-	data, err := sheet.ScanValues(r, inputFormat)
-
+	// The write helpers clear the destination. Finish reading and copying first.
+	data, err := scanPutInput(cmd, inputFormat)
 	if err != nil {
-		log.Fatalf("Unable to read data from stdin: %v", err)
+		log.Fatalf("Unable to process input: %v", err)
+	}
+	if cmd.Name() == "tee" && len(data) == 0 {
+		return
 	}
 
 	if spec.IsWorksheet() {
@@ -89,13 +99,6 @@ func doPut(_ *cobra.Command, args []string) {
 			log.Fatalf("Unable to write data to worksheet: %v", err)
 		}
 	} else {
-		// Write to a range, clearing it first.
-
-		// We won't 'put' to a range not of fixed size (i.e. a range of full rows or cols)
-		if !spec.Range.IsFixedSize() {
-			log.Fatalf("Ranges must be of fixed size to be...putten to.")
-		}
-
 		err = sheet.WriteDataToRange(srv, spec, data)
 
 		if err != nil {

@@ -314,7 +314,19 @@ sheet rm @mysheetalias
 sheet rm @myworkbook 'junk!A10:F100'
 ```
 
-#### Modifying Data - `put`
+#### Modifying Data - `put` and `tee`
+
+`sheet tee` writes to a worksheet or fixed range like `sheet put` and copies the
+original input to stdout. It preserves the input bytes, including separators and
+line endings. The destination is cleared before writing, so use an empty
+worksheet or a range you intend to replace. Empty input leaves it unchanged.
+Complete the interactive sign-in before using `tee` in a pipeline.
+
+```sh
+# Save the same tab-separated data to a sheet and a local file.
+sheet tee --input-format=tsv MyWorkBoOk mysheet < data.tsv > copy.tsv
+```
+
 ```
 # put
 # Put by default reads data in the format specified from stdin and writes it to the specified place.
